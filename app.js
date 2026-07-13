@@ -1,9 +1,10 @@
 import { PitchDetector } from "./pitchy.js";
 
 const CONFIG = {
-  clarityMin: 0.9, // 有効ピッチとみなすclarity下限
-  gateRms: 0.01, // アタック検知の音量ゲート（要実機調整）
-  silenceRms: 0.004, // 無音とみなすRMS
+  clarityMin: 0.85, // 有効ピッチとみなすclarity下限（実機調整値）
+  pitchyPeakThreshold: 0.9, // Pitchy内部の候補ピーク選択は厳しめに維持
+  gateRms: 0.006, // アタック検知の音量ゲート（標準感度）
+  silenceRms: 0.0025, // 無音とみなすRMS（標準感度）
   lockFrames: 3, // 開始音ロックに必要な連続安定フレーム数
   lockStabilityCents: 30, // ロック判定中に許すピッチ変動幅
   holdMs: 200, // 目標帯での保持時間 → ⭕
@@ -17,8 +18,11 @@ const CONFIG = {
   jumpRejectCents: 120, // 前フレーム比これ以上の跳びは無視（オクターブ誤検出対策）
   smoothing: 0.4, // 表示値のEMA係数
   centsComparisonEpsilon: 0.000001,
+  minPitchHz: 70, // 誤ロックを避けるギター実用音域の下限
+  maxPitchHz: 1600, // 1音半ベンドを含むギター実用音域の上限
 
   audioFftSize: 2048,
+  audioResumeTimeoutMs: 1500,
   historySize: 10,
   meterMaxDefault: 250,
   meterMaxOneHalf: 350,
@@ -28,9 +32,9 @@ const CONFIG = {
   centsPerOctave: 1200,
   defaultTarget: "whole",
   gateRmsLevels: {
-    low: 0.016,
-    standard: 0.01,
-    high: 0.0065,
+    low: { gateRms: 0.012, silenceRms: 0.004 },
+    standard: { gateRms: 0.006, silenceRms: 0.0025 },
+    high: { gateRms: 0.003, silenceRms: 0.0015 },
   },
 };
 
@@ -84,12 +88,16 @@ const debugPitch = document.querySelector("#debug-pitch");
 const debugClarity = document.querySelector("#debug-clarity");
 const debugRms = document.querySelector("#debug-rms");
 const debugState = document.querySelector("#debug-state");
+const debugGate = document.querySelector("#debug-gate");
+const debugContext = document.querySelector("#debug-context");
+const debugTrack = document.querySelector("#debug-track");
 const supportsModalDialog = typeof settingsDialog.showModal === "function";
 
 let state = STATES.WAIT_MIC;
 let currentTargetKey = CONFIG.defaultTarget;
 let currentToleranceCents = CONFIG.toleranceCents;
 let currentGateRms = CONFIG.gateRms;
+let currentSilenceRms = CONFIG.silenceRms;
 let meterMaxCents = CONFIG.meterMaxDefault;
 
 let audioContext = null;
@@ -136,6 +144,14 @@ function isFinitePitch(pitchHz, clarity) {
     pitchHz > 0 &&
     Number.isFinite(clarity) &&
     clarity >= CONFIG.clarityMin
+  );
+}
+
+function isLockablePitch(pitchHz, clarity) {
+  return (
+    isFinitePitch(pitchHz, clarity) &&
+    pitchHz >= CONFIG.minPitchHz &&
+    pitchHz <= CONFIG.maxPitchHz
   );
 }
 
@@ -342,7 +358,7 @@ function enterResult(result, now) {
 }
 
 function processIdleFrame(pitchHz, clarity, rms) {
-  if (rms < currentGateRms || !isFinitePitch(pitchHz, clarity)) {
+  if (rms < currentGateRms || !isLockablePitch(pitchHz, clarity)) {
     lockCandidates = [];
     return;
   }
@@ -397,7 +413,7 @@ function filterTrackedCents(pitchHz) {
 
 function processLockedFrame(pitchHz, clarity, rms, deltaMs, now) {
   const validPitch = isFinitePitch(pitchHz, clarity);
-  const silent = rms < CONFIG.silenceRms;
+  const silent = rms < currentSilenceRms;
 
   silenceElapsedMs = silent ? silenceElapsedMs + deltaMs : 0;
   clarityLostElapsedMs = validPitch ? 0 : clarityLostElapsedMs + deltaMs;
@@ -450,7 +466,7 @@ function processLockedFrame(pitchHz, clarity, rms, deltaMs, now) {
 
 function processResultFrame(pitchHz, clarity, rms, deltaMs, now) {
   const validPitch = isFinitePitch(pitchHz, clarity);
-  const silent = rms < CONFIG.silenceRms;
+  const silent = rms < currentSilenceRms;
   const resultElapsedMs = now - resultStartedAt;
 
   resultSilenceElapsedMs = silent ? resultSilenceElapsedMs + deltaMs : 0;
@@ -478,6 +494,97 @@ function updateDebugPanel() {
   debugClarity.textContent = rawClarity.toFixed(3);
   debugRms.textContent = rawRms.toFixed(4);
   debugState.textContent = state;
+  debugGate.textContent = `${currentGateRms.toFixed(4)}/${currentSilenceRms.toFixed(4)}`;
+  const contextTime = Number.isFinite(audioContext?.currentTime)
+    ? audioContext.currentTime.toFixed(1)
+    : "—";
+  debugContext.textContent = audioContext
+    ? `${audioContext.state}/${contextTime}`
+    : "—";
+
+  const track = mediaStream?.getAudioTracks()[0];
+  debugTrack.textContent = track
+    ? track.readyState === "live" && track.muted
+      ? "live/muted"
+      : track.readyState
+    : "—";
+}
+
+function getActiveAudioTrack() {
+  return mediaStream?.getAudioTracks()[0] ?? null;
+}
+
+function isAudioInputReady() {
+  const track = getActiveAudioTrack();
+
+  return (
+    audioContext?.state === "running" &&
+    track?.readyState === "live" &&
+    !track.muted
+  );
+}
+
+async function resumeAudioContext(context) {
+  if (!context || context.state === "closed") {
+    return false;
+  }
+
+  if (context.state === "running") {
+    return true;
+  }
+
+  let timeoutId = null;
+
+  try {
+    await Promise.race([
+      context.resume(),
+      new Promise((resolve) => {
+        timeoutId = window.setTimeout(resolve, CONFIG.audioResumeTimeoutMs);
+      }),
+    ]);
+  } catch {
+    // The state check below handles rejected resume attempts uniformly.
+  } finally {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
+  return context.state === "running";
+}
+
+function reconcileActiveAudioInput() {
+  updateDebugPanel();
+
+  if (!microphoneActive || microphonePending) {
+    return false;
+  }
+
+  if (audioContext?.state !== "running") {
+    stopAnalysisLoop();
+    setError("音声入力を再開してください");
+    setMicrophoneButton({
+      active: true,
+      label: "マイク再開",
+    });
+    return false;
+  }
+
+  setMicrophoneButton({
+    active: true,
+    label: "マイク停止",
+  });
+
+  if (!isAudioInputReady()) {
+    stopAnalysisLoop();
+    setError("マイク入力が一時停止しています");
+    return false;
+  }
+
+  setError();
+  lastFrameAt = null;
+  startAnalysisLoop();
+  return true;
 }
 
 function startAnalysisLoop() {
@@ -487,7 +594,8 @@ function startAnalysisLoop() {
     document.hidden ||
     !analyserNode ||
     !waveformBuffer ||
-    !detector
+    !detector ||
+    !isAudioInputReady()
   ) {
     return;
   }
@@ -507,7 +615,14 @@ function stopAnalysisLoop() {
 function analyseFrame(now) {
   animationFrameId = null;
 
-  if (!microphoneActive || !analyserNode || !waveformBuffer || !detector) {
+  if (
+    !microphoneActive ||
+    !analyserNode ||
+    !waveformBuffer ||
+    !detector ||
+    !isAudioInputReady()
+  ) {
+    updateDebugPanel();
     return;
   }
 
@@ -539,6 +654,8 @@ function analyseFrame(now) {
 }
 
 async function disposeAudioResources({ context, stream, source, analyser }) {
+  context?.removeEventListener("statechange", handleAudioContextStateChange);
+
   try {
     source?.disconnect();
   } catch {
@@ -648,7 +765,7 @@ async function startMicrophone() {
   try {
     // iOS Safari requires construction/resume in the direct click call stack.
     pendingContext = new AudioContextClass();
-    await pendingContext.resume();
+    await resumeAudioContext(pendingContext);
 
     if (requestId !== microphoneRequestId) {
       await disposeAudioResources({
@@ -683,9 +800,23 @@ async function startMicrophone() {
     pendingSource = pendingContext.createMediaStreamSource(pendingStream);
     pendingSource.connect(pendingAnalyser);
 
+    // The iOS permission sheet can suspend/interrupt an already-unlocked context.
+    // Resume again after the MediaStream graph exists, before committing it.
+    await resumeAudioContext(pendingContext);
+
+    if (requestId !== microphoneRequestId) {
+      await disposeAudioResources({
+        context: pendingContext,
+        stream: pendingStream,
+        source: pendingSource,
+        analyser: pendingAnalyser,
+      });
+      return;
+    }
+
     const pendingWaveformBuffer = new Float32Array(pendingAnalyser.fftSize);
     const pendingDetector = PitchDetector.forFloat32Array(pendingAnalyser.fftSize);
-    pendingDetector.clarityThreshold = CONFIG.clarityMin;
+    pendingDetector.clarityThreshold = CONFIG.pitchyPeakThreshold;
 
     audioContext = pendingContext;
     mediaStream = pendingStream;
@@ -694,6 +825,8 @@ async function startMicrophone() {
     waveformBuffer = pendingWaveformBuffer;
     detector = pendingDetector;
     resourcesCommitted = true;
+
+    audioContext.addEventListener("statechange", handleAudioContextStateChange);
 
     for (const track of mediaStream.getAudioTracks()) {
       track.addEventListener(
@@ -705,16 +838,28 @@ async function startMicrophone() {
         },
         { once: true },
       );
+
+      track.addEventListener("mute", () => {
+        if (!microphoneActive || !mediaStream?.getAudioTracks().includes(track)) {
+          return;
+        }
+
+        reconcileActiveAudioInput();
+      });
+
+      track.addEventListener("unmute", () => {
+        if (!microphoneActive || !mediaStream?.getAudioTracks().includes(track)) {
+          return;
+        }
+
+        reconcileActiveAudioInput();
+      });
     }
 
     microphoneActive = true;
     microphonePending = false;
-    setMicrophoneButton({
-      active: true,
-      label: "マイク停止",
-    });
     enterIdle();
-    startAnalysisLoop();
+    reconcileActiveAudioInput();
   } catch (error) {
     if (resourcesCommitted) {
       await releaseAudioResources();
@@ -795,11 +940,68 @@ function closeSettings() {
   }
 }
 
+async function resumeActiveMicrophone() {
+  if (microphonePending || !microphoneActive || !audioContext) {
+    return;
+  }
+
+  const contextToResume = audioContext;
+  const requestId = microphoneRequestId;
+  microphonePending = true;
+  setError();
+  setMicrophoneButton({
+    active: true,
+    disabled: true,
+    label: "再開中…",
+    busy: true,
+  });
+
+  const resumed = await resumeAudioContext(contextToResume);
+
+  if (
+    requestId !== microphoneRequestId ||
+    !microphoneActive ||
+    audioContext !== contextToResume
+  ) {
+    return;
+  }
+
+  microphonePending = false;
+
+  if (!resumed && contextToResume.state === "closed") {
+    await stopMicrophone("マイクが停止しました");
+    return;
+  }
+
+  reconcileActiveAudioInput();
+}
+
+function handleAudioContextStateChange(event) {
+  updateDebugPanel();
+
+  if (
+    event.target !== audioContext ||
+    !microphoneActive ||
+    microphonePending
+  ) {
+    return;
+  }
+
+  if (audioContext.state === "closed") {
+    void stopMicrophone("マイクが停止しました");
+    return;
+  }
+
+  reconcileActiveAudioInput();
+}
+
 micButton.addEventListener("click", () => {
-  if (microphoneActive) {
-    void stopMicrophone();
-  } else {
+  if (!microphoneActive) {
     void startMicrophone();
+  } else if (audioContext?.state !== "running") {
+    void resumeActiveMicrophone();
+  } else {
+    void stopMicrophone();
   }
 });
 
@@ -866,9 +1068,12 @@ for (const button of toleranceButtons) {
 
 for (const button of sensitivityButtons) {
   button.addEventListener("click", () => {
-    currentGateRms = CONFIG.gateRmsLevels[button.dataset.sensitivity];
+    const sensitivity = CONFIG.gateRmsLevels[button.dataset.sensitivity];
+    currentGateRms = sensitivity.gateRms;
+    currentSilenceRms = sensitivity.silenceRms;
     lockCandidates = [];
     updatePressedButtons(sensitivityButtons, button);
+    updateDebugPanel();
   });
 }
 
@@ -878,7 +1083,7 @@ async function handleVisibilityChange() {
     return;
   }
 
-  if (!microphoneActive) {
+  if (!microphoneActive || microphonePending) {
     return;
   }
 
@@ -889,13 +1094,7 @@ async function handleVisibilityChange() {
     return;
   }
 
-  if (contextToResume.state === "suspended" || contextToResume.state === "interrupted") {
-    try {
-      await contextToResume.resume();
-    } catch {
-      // The state check below handles failed resumes uniformly.
-    }
-  }
+  await resumeAudioContext(contextToResume);
 
   if (
     document.hidden ||
@@ -906,12 +1105,11 @@ async function handleVisibilityChange() {
   }
 
   if (contextToResume.state !== "running") {
-    await stopMicrophone("マイクを再開できません。もう一度開始してください");
+    reconcileActiveAudioInput();
     return;
   }
 
-  lastFrameAt = null;
-  startAnalysisLoop();
+  reconcileActiveAudioInput();
 }
 
 document.addEventListener("visibilitychange", () => {

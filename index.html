@@ -456,11 +456,11 @@
 
       .debug-panel {
         min-width: 0;
-        height: 34px;
-        padding: 5px 8px;
+        height: 54px;
+        padding: 4px 8px;
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 5px;
+        gap: 3px 7px;
         overflow: hidden;
         border: 1px solid var(--border);
         border-radius: 9px;
@@ -739,6 +739,18 @@
           <span class="debug-label">state</span>
           <span id="debug-state">WAIT_MIC</span>
         </span>
+        <span class="debug-item">
+          <span class="debug-label">gate/silence</span>
+          <span id="debug-gate">0.0060/0.0025</span>
+        </span>
+        <span class="debug-item">
+          <span class="debug-label">context</span>
+          <span id="debug-context">—</span>
+        </span>
+        <span class="debug-item">
+          <span class="debug-label">track</span>
+          <span id="debug-track">—</span>
+        </span>
       </div>
 
       <div class="sr-only" id="result-live" aria-live="polite" aria-atomic="true"></div>
@@ -792,6 +804,6 @@
       </div>
     </dialog>
 
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js?v=20260714-1"></script>
   </body>
 </html>
