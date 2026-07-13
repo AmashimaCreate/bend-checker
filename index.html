@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#080b10" />
+    <title>チョーキングチェッカー</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080b10;
+        --surface: #111821;
+        --surface-raised: #18212d;
+        --border: #344456;
+        --text: #f7f9fc;
+        --muted: #aab6c5;
+        --accent: #54d2f2;
+        --accent-soft: rgba(84, 210, 242, 0.18);
+        --success: #48db83;
+        --shallow: #ffd166;
+        --over: #ff7373;
+        --meter-percent: 0%;
+        --target-low-percent: 72%;
+        --target-band-percent: 16%;
+        --result-transition-ms: 140ms;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background: var(--bg);
+        color: var(--text);
+      }
+
+      body {
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      button {
+        min-width: 44px;
+        min-height: 44px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        color: var(--text);
+        background: var(--surface-raised);
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      button:hover:not(:disabled) {
+        border-color: #577088;
+      }
+
+      button:active:not(:disabled) {
+        transform: translateY(1px);
+      }
+
+      button:disabled {
+        cursor: wait;
+        opacity: 0.68;
+      }
+
+      button:focus-visible,
+      dialog:focus-visible {
+        outline: 3px solid #ffffff;
+        outline-offset: 3px;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      .app-shell {
+        width: min(100%, 520px);
+        height: 100vh;
+        height: 100dvh;
+        min-height: 0;
+        margin: 0 auto;
+        padding:
+          max(8px, env(safe-area-inset-top))
+          16px
+          max(10px, env(safe-area-inset-bottom));
+        display: grid;
+        grid-template-rows: 44px minmax(0, 1fr) 28px 48px 78px auto;
+        gap: 8px;
+        overflow: hidden;
+      }
+
+      .app-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-width: 0;
+      }
+
+      .app-title {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.82rem;
+        font-weight: 750;
+        letter-spacing: 0.12em;
+        white-space: nowrap;
+      }
+
+      .icon-button {
+        width: 44px;
+        height: 44px;
+        padding: 10px;
+        display: grid;
+        place-items: center;
+        background: transparent;
+      }
+
+      .icon-button svg {
+        width: 22px;
+        height: 22px;
+        fill: none;
+        stroke: currentColor;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-width: 1.8;
+      }
+
+      .measurement-panel {
+        min-height: 0;
+        display: grid;
+        grid-template-rows: 96px minmax(0, 1fr);
+        gap: 6px;
+      }
+
+      .readouts {
+        min-height: 0;
+        display: grid;
+        grid-template-rows: 44px 52px;
+        place-items: center;
+      }
+
+      .note-output,
+      .cents-output {
+        display: grid;
+        place-items: center;
+        margin: 0;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        font-feature-settings: "tnum";
+      }
+
+      .note-output {
+        width: 5ch;
+        min-height: 44px;
+        font-size: clamp(2rem, 8vw, 2.7rem);
+        font-weight: 800;
+        letter-spacing: 0.02em;
+      }
+
+      .cents-output {
+        width: 7ch;
+        min-height: 52px;
+        color: var(--accent);
+        font-size: clamp(2.25rem, 10vw, 3.3rem);
+        font-weight: 850;
+        letter-spacing: -0.04em;
+      }
+
+      .meter-stage {
+        position: relative;
+        min-height: 0;
+        overflow: hidden;
+        border: 1px solid #263342;
+        border-radius: 22px;
+        background:
+          radial-gradient(circle at 50% 72%, rgba(84, 210, 242, 0.09), transparent 46%),
+          var(--surface);
+      }
+
+      .meter {
+        position: absolute;
+        inset: 12px 50%;
+        width: min(58%, 210px);
+        transform: translateX(-50%);
+      }
+
+      .meter-track {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: 68px;
+        overflow: hidden;
+        transform: translateX(-50%);
+        border: 1px solid #3b4d60;
+        border-radius: 18px;
+        background:
+          linear-gradient(to top, rgba(255, 255, 255, 0.035), transparent),
+          #0b1118;
+      }
+
+      .meter-fill {
+        position: absolute;
+        right: 7px;
+        bottom: 0;
+        left: 7px;
+        height: var(--meter-percent);
+        border-radius: 10px 10px 0 0;
+        background: linear-gradient(to top, #1d8eaa, var(--accent));
+        box-shadow: 0 0 22px rgba(84, 210, 242, 0.22);
+        transition: height 70ms linear;
+      }
+
+      .target-band {
+        position: absolute;
+        right: 0;
+        bottom: var(--target-low-percent);
+        left: 0;
+        height: var(--target-band-percent);
+        min-height: 4px;
+        border-top: 2px solid var(--accent);
+        border-bottom: 2px solid var(--accent);
+        background: repeating-linear-gradient(
+          135deg,
+          rgba(84, 210, 242, 0.3) 0,
+          rgba(84, 210, 242, 0.3) 6px,
+          rgba(84, 210, 242, 0.13) 6px,
+          rgba(84, 210, 242, 0.13) 12px
+        );
+      }
+
+      .meter-needle {
+        position: absolute;
+        z-index: 3;
+        bottom: var(--meter-percent);
+        left: 50%;
+        width: 92px;
+        height: 3px;
+        transform: translate(-50%, 50%);
+        border-radius: 999px;
+        background: #ffffff;
+        box-shadow: 0 0 10px rgba(255, 255, 255, 0.62);
+        transition: bottom 70ms linear;
+      }
+
+      .meter-needle::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 10px;
+        height: 10px;
+        transform: translate(-50%, -50%) rotate(45deg);
+        border-radius: 2px;
+        background: #ffffff;
+      }
+
+      .scale-line {
+        position: absolute;
+        z-index: 2;
+        left: 50%;
+        width: 100%;
+        height: 1px;
+        transform: translate(-50%, 50%);
+        background: rgba(170, 182, 197, 0.28);
+        pointer-events: none;
+      }
+
+      .scale-label {
+        position: absolute;
+        top: 50%;
+        right: -3px;
+        transform: translateY(-50%);
+        color: var(--muted);
+        background: var(--surface);
+        padding-left: 5px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .scale-zero {
+        bottom: 0;
+      }
+
+      .scale-cap {
+        top: 0;
+      }
+
+      .result-overlay {
+        position: absolute;
+        z-index: 5;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        opacity: 0;
+        visibility: hidden;
+        transform: scale(0.94);
+        background: rgba(8, 11, 16, 0.74);
+        font-size: clamp(3.8rem, 20vw, 6rem);
+        font-weight: 900;
+        letter-spacing: -0.04em;
+        text-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+        transition:
+          opacity var(--result-transition-ms) ease,
+          transform var(--result-transition-ms) ease,
+          visibility 0s linear var(--result-transition-ms);
+        pointer-events: none;
+      }
+
+      .result-overlay.is-visible {
+        opacity: 1;
+        visibility: visible;
+        transform: scale(1);
+        transition-delay: 0s;
+      }
+
+      .result-overlay[data-result="success"] {
+        color: var(--success);
+      }
+
+      .result-overlay[data-result="shallow"] {
+        color: var(--shallow);
+      }
+
+      .result-overlay[data-result="over"] {
+        color: var(--over);
+      }
+
+      .history-list {
+        min-width: 0;
+        height: 28px;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        list-style: none;
+      }
+
+      .history-dot {
+        width: 22px;
+        height: 22px;
+        display: grid;
+        flex: 0 0 22px;
+        place-items: center;
+        border: 1px solid #3a4757;
+        border-radius: 50%;
+        color: #7f8b99;
+        background: #18202a;
+        font-size: 0.64rem;
+        font-weight: 900;
+        line-height: 1;
+      }
+
+      .history-dot[data-result="success"] {
+        border-color: var(--success);
+        color: #07150d;
+        background: var(--success);
+      }
+
+      .history-dot[data-result="shallow"] {
+        border-color: var(--shallow);
+        color: #181205;
+        background: var(--shallow);
+      }
+
+      .history-dot[data-result="over"] {
+        border-color: var(--over);
+        color: #190707;
+        background: var(--over);
+      }
+
+      .target-group,
+      .option-buttons {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .target-button,
+      .option-button {
+        height: 48px;
+        padding: 0 8px;
+        white-space: nowrap;
+      }
+
+      button[aria-pressed="true"] {
+        border-color: var(--accent);
+        color: #eafbff;
+        background: #173e49;
+        box-shadow: inset 0 0 0 1px rgba(84, 210, 242, 0.28);
+      }
+
+      .mic-zone {
+        min-height: 0;
+        display: grid;
+        grid-template-rows: 16px 56px;
+        gap: 6px;
+      }
+
+      .error-message {
+        min-width: 0;
+        overflow: hidden;
+        color: #ffabab;
+        font-size: 0.72rem;
+        font-weight: 700;
+        line-height: 16px;
+        text-align: center;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .mic-button {
+        width: 100%;
+        height: 56px;
+        border-color: var(--accent);
+        color: #061014;
+        background: var(--accent);
+        font-size: 1.05rem;
+        letter-spacing: 0.02em;
+      }
+
+      .mic-button[aria-pressed="true"] {
+        color: var(--text);
+        background: #263341;
+        box-shadow: none;
+      }
+
+      .debug-panel {
+        min-width: 0;
+        height: 34px;
+        padding: 5px 8px;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 5px;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        color: #d9e2ec;
+        background: #0d131b;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.58rem;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.15;
+      }
+
+      .debug-item {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .debug-label {
+        display: block;
+        color: var(--muted);
+        font-size: 0.48rem;
+        text-transform: uppercase;
+      }
+
+      .app-shell[data-state="WAIT_MIC"] .measurement-panel,
+      .app-shell[data-state="WAIT_MIC"] .history-list,
+      .app-shell[data-state="WAIT_MIC"] .target-group,
+      .app-shell[data-state="WAIT_MIC"] .settings-button {
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      dialog {
+        width: min(calc(100% - 32px), 430px);
+        max-height: calc(100dvh - 32px);
+        margin: auto;
+        padding: 0;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        color: var(--text);
+        background: var(--surface);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.58);
+      }
+
+      dialog:not([open]) {
+        display: none;
+      }
+
+      body.settings-fallback-open::before {
+        content: "";
+        position: fixed;
+        z-index: 9;
+        inset: 0;
+        background: rgba(3, 5, 8, 0.74);
+      }
+
+      body.settings-fallback-open dialog[open] {
+        position: fixed;
+        z-index: 10;
+        inset: 0;
+        display: block;
+      }
+
+      dialog::backdrop {
+        background: rgba(3, 5, 8, 0.74);
+        backdrop-filter: blur(4px);
+      }
+
+      .settings-card {
+        padding: 18px;
+        display: grid;
+        gap: 20px;
+      }
+
+      .settings-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .settings-title {
+        margin: 0;
+        font-size: 1.1rem;
+      }
+
+      .settings-fieldset {
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+
+      .settings-legend {
+        margin-bottom: 10px;
+        color: var(--muted);
+        font-size: 0.78rem;
+        font-weight: 750;
+        letter-spacing: 0.04em;
+      }
+
+      .option-button {
+        font-size: 0.88rem;
+      }
+
+      @media (max-height: 620px) {
+        .app-shell {
+          padding-top: max(5px, env(safe-area-inset-top));
+          padding-bottom: max(6px, env(safe-area-inset-bottom));
+          grid-template-rows: 42px minmax(0, 1fr) 26px 44px 76px auto;
+          gap: 6px;
+        }
+
+        .measurement-panel {
+          grid-template-rows: 82px minmax(0, 1fr);
+          gap: 4px;
+        }
+
+        .readouts {
+          grid-template-rows: 36px 46px;
+        }
+
+        .note-output {
+          min-height: 36px;
+          font-size: 1.9rem;
+        }
+
+        .cents-output {
+          min-height: 46px;
+          font-size: 2.35rem;
+        }
+
+        .meter {
+          inset-block: 8px;
+        }
+
+        .target-button {
+          height: 44px;
+        }
+      }
+
+      @media (max-width: 350px) {
+        .app-shell {
+          padding-inline: 10px;
+        }
+
+        .history-list {
+          gap: 6px;
+        }
+
+        .history-dot {
+          width: 21px;
+          height: 21px;
+          flex-basis: 21px;
+        }
+
+        .target-button {
+          font-size: 0.84rem;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .meter-fill,
+        .meter-needle,
+        .result-overlay {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="app-shell" id="app" data-state="WAIT_MIC">
+      <header class="app-header">
+        <h1 class="app-title">チョーキングチェッカー</h1>
+        <button
+          class="icon-button settings-button"
+          id="settings-button"
+          type="button"
+          aria-label="設定を開く"
+          aria-haspopup="dialog"
+          aria-controls="settings-dialog"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.25"></circle>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.86 2.86-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.55v-.1A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.86-2.86.06-.06A1.7 1.7 0 0 0 4.2 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H2.4V9.55h.1A1.7 1.7 0 0 0 4.2 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06L6.66 3.8l.06.06A1.7 1.7 0 0 0 8.6 4.2a1.7 1.7 0 0 0 1-.6A1.7 1.7 0 0 0 10 2.5v-.1h4.05v.1a1.7 1.7 0 0 0 .95 1.7 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.86 2.86-.06.06A1.7 1.7 0 0 0 19.4 8.6a1.7 1.7 0 0 0 .6 1 1.7 1.7 0 0 0 1.1.4h.1v4.05h-.1A1.7 1.7 0 0 0 19.4 15Z"></path>
+          </svg>
+        </button>
+      </header>
+
+      <section class="measurement-panel" aria-label="チョーキング計測">
+        <div class="readouts">
+          <p class="note-output">
+            <span class="sr-only">基準音: </span><span id="note-output">—</span>
+          </p>
+          <p class="cents-output">
+            <span class="sr-only">現在の上昇量: </span><span id="cents-output">+0¢</span>
+          </p>
+        </div>
+
+        <div class="meter-stage">
+          <div
+            class="meter"
+            id="meter"
+            role="meter"
+            aria-label="上昇量"
+            aria-valuemin="0"
+            aria-valuemax="250"
+            aria-valuenow="0"
+            aria-valuetext="プラス0セント"
+          >
+            <div class="scale-line scale-zero" aria-hidden="true">
+              <span class="scale-label">0</span>
+            </div>
+            <div class="scale-line" data-tick-cents="100" aria-hidden="true">
+              <span class="scale-label">+100</span>
+            </div>
+            <div class="scale-line" data-tick-cents="200" aria-hidden="true">
+              <span class="scale-label">+200</span>
+            </div>
+            <div class="scale-line" data-tick-cents="300" aria-hidden="true">
+              <span class="scale-label">+300</span>
+            </div>
+            <div class="scale-line scale-cap" aria-hidden="true">
+              <span class="scale-label" id="scale-max-label">+250</span>
+            </div>
+
+            <div class="meter-track" aria-hidden="true">
+              <div class="target-band"></div>
+              <div class="meter-fill"></div>
+            </div>
+            <div class="meter-needle" aria-hidden="true"></div>
+          </div>
+
+          <div class="result-overlay" id="result-overlay" aria-hidden="true"></div>
+        </div>
+      </section>
+
+      <ol class="history-list" id="history-list" aria-label="直近10回の判定履歴"></ol>
+
+      <div class="target-group" role="group" aria-label="目標幅">
+        <button class="target-button" type="button" data-target="half" aria-pressed="false">
+          半音
+        </button>
+        <button class="target-button" type="button" data-target="whole" aria-pressed="true">
+          1音
+        </button>
+        <button class="target-button" type="button" data-target="oneHalf" aria-pressed="false">
+          1音半
+        </button>
+      </div>
+
+      <div class="mic-zone">
+        <div class="error-message" id="error-message" role="alert" aria-atomic="true"></div>
+        <button class="mic-button" id="mic-button" type="button" aria-pressed="false">
+          マイク開始
+        </button>
+      </div>
+
+      <div class="debug-panel" id="debug-panel" hidden>
+        <span class="sr-only">デバッグ計測値</span>
+        <span class="debug-item">
+          <span class="debug-label">pitch</span>
+          <span id="debug-pitch">0.0 Hz</span>
+        </span>
+        <span class="debug-item">
+          <span class="debug-label">clarity</span>
+          <span id="debug-clarity">0.000</span>
+        </span>
+        <span class="debug-item">
+          <span class="debug-label">RMS</span>
+          <span id="debug-rms">0.0000</span>
+        </span>
+        <span class="debug-item">
+          <span class="debug-label">state</span>
+          <span id="debug-state">WAIT_MIC</span>
+        </span>
+      </div>
+
+      <div class="sr-only" id="result-live" aria-live="polite" aria-atomic="true"></div>
+    </main>
+
+    <dialog id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="settings-card">
+        <div class="settings-header">
+          <h2 class="settings-title" id="settings-title">設定</h2>
+          <button class="icon-button" id="settings-close" type="button" aria-label="設定を閉じる">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18"></path>
+            </svg>
+          </button>
+        </div>
+
+        <fieldset class="settings-fieldset">
+          <legend class="settings-legend">許容幅</legend>
+          <div class="option-buttons" role="group" aria-label="許容幅">
+            <button class="option-button" type="button" data-tolerance="15" aria-pressed="false">
+              ±15¢
+            </button>
+            <button class="option-button" type="button" data-tolerance="20" aria-pressed="true">
+              ±20¢
+            </button>
+            <button class="option-button" type="button" data-tolerance="30" aria-pressed="false">
+              ±30¢
+            </button>
+          </div>
+        </fieldset>
+
+        <fieldset class="settings-fieldset">
+          <legend class="settings-legend">感度</legend>
+          <div class="option-buttons" role="group" aria-label="マイク感度">
+            <button class="option-button" type="button" data-sensitivity="low" aria-pressed="false">
+              低
+            </button>
+            <button
+              class="option-button"
+              type="button"
+              data-sensitivity="standard"
+              aria-pressed="true"
+            >
+              標準
+            </button>
+            <button class="option-button" type="button" data-sensitivity="high" aria-pressed="false">
+              高
+            </button>
+          </div>
+        </fieldset>
+      </div>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
