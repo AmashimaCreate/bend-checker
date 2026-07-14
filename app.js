@@ -5,8 +5,9 @@ const CONFIG = {
   pitchyPeakThreshold: 0.9, // Pitchy内部の候補ピーク選択は厳しめに維持
   gateRms: 0.006, // アタック検知の音量ゲート（標準感度）
   silenceRms: 0.0025, // 無音とみなすRMS（標準感度）
-  lockFrames: 3, // 開始音ロックに必要な連続安定フレーム数
-  lockStabilityCents: 30, // ロック判定中に許すピッチ変動幅
+  lockStableMs: 70, // この時間、ピッチが安定して初めてロック
+  lockStabilityCents: 15, // ロック判定中に許すピッチ変動幅
+  lockMinSamples: 3, // 低フレームレート端末での誤ロック防止
   holdMs: 200, // 目標帯での保持時間 → ⭕
   overHoldMs: 150, // 目標帯超過の継続時間 → 「深い」
   silenceMs: 150, // 無音がこの時間続いたらリリース扱い
@@ -16,6 +17,7 @@ const CONFIG = {
   clampMinCents: -120, // f0比でこの範囲外の検出値は外れ値として無視
   clampMaxCents: 420,
   jumpRejectCents: 120, // 前フレーム比これ以上の跳びは無視（オクターブ誤検出対策）
+  jumpConfirmCents: 30, // 急速な実ベンドを再捕捉する確認フレーム間の許容幅
   smoothing: 0.4, // 表示値のEMA係数
   centsComparisonEpsilon: 0.000001,
   minPitchHz: 70, // 誤ロックを避けるギター実用音域の下限
@@ -51,6 +53,12 @@ const RESULT_META = Object.freeze({
   over: { overlay: "深い", history: "深", spoken: "深い" },
 });
 
+const TARGET_LABELS = Object.freeze({
+  half: "半音",
+  whole: "1音",
+  oneHalf: "1音半",
+});
+
 const NOTE_NAMES = Object.freeze([
   "C",
   "C♯",
@@ -71,6 +79,7 @@ const micButton = document.querySelector("#mic-button");
 const settingsButton = document.querySelector("#settings-button");
 const settingsDialog = document.querySelector("#settings-dialog");
 const settingsCloseButton = document.querySelector("#settings-close");
+const hintLine = document.querySelector("#hint-line");
 const noteOutput = document.querySelector("#note-output");
 const centsOutput = document.querySelector("#cents-output");
 const meter = document.querySelector("#meter");
@@ -122,6 +131,7 @@ let pendingJumpCents = null;
 let smoothedCents = 0;
 let targetHoldElapsedMs = 0;
 let overElapsedMs = 0;
+let peakCentsInAttempt = 0;
 let silenceElapsedMs = 0;
 let clarityLostElapsedMs = 0;
 let resultStartedAt = 0;
@@ -136,6 +146,19 @@ function setState(nextState) {
   state = nextState;
   app.dataset.state = nextState;
   debugState.textContent = nextState;
+  updateHint();
+}
+
+function updateHint() {
+  if (state === STATES.WAIT_MIC) {
+    hintLine.textContent = "マイクを開始";
+  } else if (state === STATES.IDLE) {
+    hintLine.textContent = "弦を弾く";
+  } else if (state === STATES.LOCKED) {
+    hintLine.textContent = `${TARGET_LABELS[currentTargetKey]}上げる`;
+  } else {
+    hintLine.textContent = "";
+  }
 }
 
 function isFinitePitch(pitchHz, clarity) {
@@ -284,6 +307,7 @@ function resetAttemptTracking() {
   smoothedCents = 0;
   targetHoldElapsedMs = 0;
   overElapsedMs = 0;
+  peakCentsInAttempt = 0;
   silenceElapsedMs = 0;
   clarityLostElapsedMs = 0;
   resultSilenceElapsedMs = 0;
@@ -337,17 +361,22 @@ function renderHistory() {
 
 function enterResult(result, now) {
   const meta = RESULT_META[result];
+  const peakText = formatCents(peakCentsInAttempt);
 
   history = [...history, result].slice(-CONFIG.historySize);
   renderHistory();
 
   resultOverlay.dataset.result = result;
-  resultOverlay.textContent = meta.overlay;
+  resultOverlay.textContent =
+    result === "success" ? meta.overlay : `${meta.overlay} ${peakText}`;
   resultOverlay.classList.add("is-visible");
 
   resultLive.textContent = "";
   queueMicrotask(() => {
-    resultLive.textContent = `判定: ${meta.spoken}`;
+    resultLive.textContent =
+      result === "success"
+        ? `判定: ${meta.spoken}`
+        : `判定: ${meta.spoken} 最高 ${centsAriaText(peakCentsInAttempt)}`;
   });
 
   resultStartedAt = now;
@@ -357,25 +386,32 @@ function enterResult(result, now) {
   setState(STATES.RESULT);
 }
 
-function processIdleFrame(pitchHz, clarity, rms) {
+function processIdleFrame(pitchHz, clarity, rms, now) {
   if (rms < currentGateRms || !isLockablePitch(pitchHz, clarity)) {
     lockCandidates = [];
     return;
   }
 
-  const candidateGroup = [...lockCandidates, pitchHz].slice(-CONFIG.lockFrames);
-  const lowestPitch = Math.min(...candidateGroup);
-  const highestPitch = Math.max(...candidateGroup);
-  const spreadCents = frequencyToCents(highestPitch, lowestPitch);
+  lockCandidates.push({ t: now, hz: pitchHz });
 
-  if (spreadCents <= CONFIG.lockStabilityCents) {
-    lockCandidates = candidateGroup;
-  } else {
-    lockCandidates = [pitchHz];
+  const pitches = lockCandidates.map((candidate) => candidate.hz);
+  const spreadCents = frequencyToCents(
+    Math.max(...pitches),
+    Math.min(...pitches),
+  );
+
+  if (spreadCents > CONFIG.lockStabilityCents) {
+    lockCandidates = [{ t: now, hz: pitchHz }];
+    return;
   }
 
-  if (lockCandidates.length === CONFIG.lockFrames) {
-    enterLocked(median(lockCandidates));
+  const spanMs = now - lockCandidates[0].t;
+
+  if (
+    spanMs >= CONFIG.lockStableMs &&
+    lockCandidates.length >= CONFIG.lockMinSamples
+  ) {
+    enterLocked(median(pitches));
   }
 }
 
@@ -398,7 +434,7 @@ function filterTrackedCents(pitchHz) {
   if (jumpedFromLastAccepted) {
     const confirmsPreviousFrame =
       pendingJumpCents !== null &&
-      Math.abs(candidateCents - pendingJumpCents) <= CONFIG.lockStabilityCents;
+      Math.abs(candidateCents - pendingJumpCents) <= CONFIG.jumpConfirmCents;
 
     if (!confirmsPreviousFrame) {
       pendingJumpCents = candidateCents;
@@ -438,6 +474,8 @@ function processLockedFrame(pitchHz, clarity, rms, deltaMs, now) {
     overElapsedMs = 0;
     return;
   }
+
+  peakCentsInAttempt = Math.max(peakCentsInAttempt, acceptedCents);
 
   smoothedCents =
     CONFIG.smoothing * acceptedCents + (1 - CONFIG.smoothing) * smoothedCents;
@@ -610,6 +648,7 @@ function stopAnalysisLoop() {
   }
 
   lastFrameAt = null;
+  lockCandidates = [];
 }
 
 function analyseFrame(now) {
@@ -642,7 +681,7 @@ function analyseFrame(now) {
   lastFrameAt = now;
 
   if (state === STATES.IDLE) {
-    processIdleFrame(rawPitchHz, rawClarity, rawRms);
+    processIdleFrame(rawPitchHz, rawClarity, rawRms, now);
   } else if (state === STATES.LOCKED) {
     processLockedFrame(rawPitchHz, rawClarity, rawRms, deltaMs, now);
   } else if (state === STATES.RESULT) {
@@ -1053,6 +1092,7 @@ for (const button of targetButtons) {
     overElapsedMs = 0;
     updatePressedButtons(targetButtons, button);
     updateMeterScale();
+    updateHint();
   });
 }
 

@@ -111,7 +111,7 @@
           16px
           max(10px, env(safe-area-inset-bottom));
         display: grid;
-        grid-template-rows: 44px minmax(0, 1fr) 28px 48px 78px auto;
+        grid-template-rows: 44px 20px minmax(0, 1fr) 28px 48px 78px auto;
         gap: 8px;
         overflow: hidden;
       }
@@ -130,6 +130,22 @@
         font-weight: 750;
         letter-spacing: 0.12em;
         white-space: nowrap;
+      }
+
+      .hint-line {
+        min-width: 0;
+        height: 20px;
+        min-height: 20px;
+        margin: 0;
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 0.78rem;
+        font-weight: 700;
+        line-height: 20px;
+        text-align: center;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        opacity: 0.72;
       }
 
       .icon-button {
@@ -319,14 +335,19 @@
         inset: 0;
         display: grid;
         place-items: center;
+        padding-inline: 12px;
         opacity: 0;
         visibility: hidden;
         transform: scale(0.94);
         background: rgba(8, 11, 16, 0.74);
         font-size: clamp(3.8rem, 20vw, 6rem);
         font-weight: 900;
+        font-variant-numeric: tabular-nums;
+        font-feature-settings: "tnum";
         letter-spacing: -0.04em;
+        text-align: center;
         text-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+        white-space: nowrap;
         transition:
           opacity var(--result-transition-ms) ease,
           transform var(--result-transition-ms) ease,
@@ -351,6 +372,12 @@
 
       .result-overlay[data-result="over"] {
         color: var(--over);
+      }
+
+      .result-overlay[data-result="shallow"],
+      .result-overlay[data-result="over"] {
+        font-size: clamp(2.1rem, 10vw, 3.4rem);
+        letter-spacing: -0.03em;
       }
 
       .history-list {
@@ -572,13 +599,20 @@
         .app-shell {
           padding-top: max(5px, env(safe-area-inset-top));
           padding-bottom: max(6px, env(safe-area-inset-bottom));
-          grid-template-rows: 42px minmax(0, 1fr) 26px 44px 76px auto;
+          grid-template-rows: 42px 18px minmax(0, 1fr) 26px 44px 76px auto;
           gap: 6px;
         }
 
         .measurement-panel {
           grid-template-rows: 82px minmax(0, 1fr);
           gap: 4px;
+        }
+
+        .hint-line {
+          height: 18px;
+          min-height: 18px;
+          font-size: 0.72rem;
+          line-height: 18px;
         }
 
         .readouts {
@@ -651,6 +685,10 @@
           </svg>
         </button>
       </header>
+
+      <p class="hint-line" id="hint-line" role="status" aria-live="polite" aria-atomic="true">
+        マイクを開始
+      </p>
 
       <section class="measurement-panel" aria-label="チョーキング計測">
         <div class="readouts">
@@ -804,6 +842,6 @@
       </div>
     </dialog>
 
-    <script type="module" src="./app.js?v=20260714-1"></script>
+    <script type="module" src="./app.js?v=20260715-1"></script>
   </body>
 </html>
